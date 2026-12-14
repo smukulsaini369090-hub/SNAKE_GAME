@@ -1,0 +1,31 @@
+# SNAKE_GAME
+
+> Single-file 60fps HTML5 Canvas arcade game (NEON VIPER: OVERDRIVE v4.0) with a reactive spring-physics grid, multi-mode combat, autonomous Rival AI, and procedural Web Audio synthesis. Zero backend, zero asset downloads, and zero required API keys.
+
+## Core Architecture & Logic
+- **Zero-Asset Arcade Engine:** Embedded inside `index.html` using HTML5 Canvas 2D, Tailwind CSS 3.4.17 CDN, and Web Audio API (`SoundEngine`).
+- **Rendering & Optimization:** `GlowSpriteCache` caches glow textures offscreen while `PerformanceGovernor` adapts visual density to keep 60fps alongside `ReactiveGrid` spring physics and `EffectsManager` particles/shockwaves.
+- **Gameplay & Persistence:** `NeonViperGame` orchestrates 4 modes (`OVERDRIVE` with Prism Warden boss combat, `RIVAL AI`, `BLITZ 120`, and `ZEN FLOW`), input handling (keyboard + mobile touch), and persistent upgrades/skins (`SKINS`) via `StorageManager` (`localStorage`).
+
+## Key Files Index
+- [index.html](index.html): Full game implementation containing `SKINS` definitions, `StorageManager`, `SoundEngine` (Web Audio synthesizer), `GlowSpriteCache`, `PerformanceGovernor`, `ReactiveGrid`, `EffectsManager`, and `NeonViperGame`.
+- [vercel.json](vercel.json): Production HTTP security headers setting strict `Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Permissions-Policy`.
+
+## Exact Setup & Execution Commands
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/smukulsaini369090-hub/SNAKE_GAME.git
+cd SNAKE_GAME
+npx serve .
+# Or:
+python -m http.server 8080
+```
+
+```bash
+# Linux / macOS (Bash / Zsh)
+git clone https://github.com/smukulsaini369090-hub/SNAKE_GAME.git
+cd SNAKE_GAME
+npx serve .
+# Or:
+python3 -m http.server 8080
+```
