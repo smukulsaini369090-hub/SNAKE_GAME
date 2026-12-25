@@ -998,6 +998,20 @@
                 osc.start(now); osc.stop(now + 0.46);
             }
 
+            playCountdownTick(isGo = false) {
+                if (this.muted || this.sfxVol <= 0.01 || !this.ctx) return;
+                const now = this.ctx.currentTime;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = isGo ? 'triangle' : 'sine';
+                osc.frequency.setValueAtTime(isGo ? 880 : 520, now);
+                if (isGo) osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.14);
+                gain.gain.setValueAtTime((isGo ? 0.2 : 0.12) * this.sfxVol, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + (isGo ? 0.24 : 0.11));
+                osc.connect(gain); gain.connect(this.masterFilter);
+                osc.start(now); osc.stop(now + (isGo ? 0.26 : 0.13));
+            }
+
             playNearMiss(pan = 0) {
                 if (this.sfxVol <= 0.01 || !this.ctx) return;
                 const now = this.ctx.currentTime;
@@ -1773,6 +1787,12 @@
                 this.activePerks = new Set();
                 this.nextPerkScore = 2500;
                 this.perkChoices = [];
+                this.resumeTimer = 0;
+                this.resumeTotal = 0;
+                this.resumeGrace = 0;
+                this.resumeTitle = '';
+                this.resumeColor = '#00f3ff';
+                this.resumeLastBeat = 0;
 
                 // Telemetry History for Game Over Sparkline
                 this.scoreHistory = [];
@@ -1965,7 +1985,7 @@
                 const closeSettings = () => { this.ui.menuSettings.classList.add('hidden'); };
                 document.getElementById('btn-open-settings').addEventListener('click', openSettings);
                 document.getElementById('btn-hud-settings').addEventListener('click', () => {
-                    if (this.state === 'PLAYING') this.togglePause();
+                    if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') this.togglePause();
                     openSettings();
                 });
                 document.getElementById('btn-close-settings').addEventListener('click', closeSettings);
@@ -2347,11 +2367,11 @@
                     }
 
                     if (e.code === 'KeyP' || e.code === 'Escape') {
-                        if (this.state === 'PLAYING' || this.state === 'PAUSED') { e.preventDefault(); this.togglePause(); }
+                        if (this.state === 'PLAYING' || this.state === 'PAUSED' || this.state === 'COUNTDOWN') { e.preventDefault(); this.togglePause(); }
                     }
 
                     if (e.code === 'KeyM') document.getElementById('btn-mute').click();
-                    if (this.state !== 'PLAYING') return;
+                    if (this.state !== 'PLAYING' && this.state !== 'COUNTDOWN') return;
 
                     const keyMap = {
                         ArrowUp: { x: 0, y: -1 }, KeyW: { x: 0, y: -1 },
@@ -2359,7 +2379,11 @@
                         ArrowLeft: { x: -1, y: 0 }, KeyA: { x: -1, y: 0 },
                         ArrowRight: { x: 1, y: 0 }, KeyD: { x: 1, y: 0 }
                     };
-                    if (keyMap[e.code]) { e.preventDefault(); this.queueDirection(keyMap[e.code]); }
+                    if (keyMap[e.code]) {
+                        e.preventDefault();
+                        if (this.state === 'COUNTDOWN') this.setPreAimDirection(keyMap[e.code]);
+                        else this.queueDirection(keyMap[e.code]);
+                    }
                 });
 
                 window.addEventListener('keyup', (e) => {
@@ -2372,12 +2396,16 @@
                 document.querySelectorAll('.dir-btn').forEach(btn => {
                     const handleDir = (e) => {
                         e.preventDefault();
-                        if (this.state !== 'PLAYING') return;
+                        if (this.state !== 'PLAYING' && this.state !== 'COUNTDOWN') return;
                         const d = btn.getAttribute('data-dir');
-                        if (d === 'UP') this.queueDirection({ x: 0, y: -1 });
-                        if (d === 'DOWN') this.queueDirection({ x: 0, y: 1 });
-                        if (d === 'LEFT') this.queueDirection({ x: -1, y: 0 });
-                        if (d === 'RIGHT') this.queueDirection({ x: 1, y: 0 });
+                        const next = d === 'UP' ? { x: 0, y: -1 }
+                            : d === 'DOWN' ? { x: 0, y: 1 }
+                            : d === 'LEFT' ? { x: -1, y: 0 }
+                            : d === 'RIGHT' ? { x: 1, y: 0 }
+                            : null;
+                        if (!next) return;
+                        if (this.state === 'COUNTDOWN') this.setPreAimDirection(next);
+                        else this.queueDirection(next);
                     };
                     btn.addEventListener('touchstart', handleDir, { passive: false });
                     btn.addEventListener('mousedown', handleDir);
@@ -2435,8 +2463,30 @@
                 this.inputQueue.push(newDir);
             }
 
+            setPreAimDirection(newDir) {
+                // Allow safe re-aiming during resume countdown without reversing into the neck
+                if (newDir.x === -this.dir.x && newDir.y === -this.dir.y) return;
+                this.inputQueue = (newDir.x === this.dir.x && newDir.y === this.dir.y) ? [] : [newDir];
+            }
+
+            startResumeCountdown(seconds, ghostGrace, title, color = '#00f3ff') {
+                this.resumeTotal = seconds;
+                this.resumeTimer = seconds;
+                this.resumeGrace = ghostGrace;
+                this.resumeTitle = title;
+                this.resumeColor = color;
+                this.resumeLastBeat = 4;
+                this.isBoosting = false;
+                this.sound.setBoostActive(false);
+                this.sound.setMuffled(true);
+                this.state = 'COUNTDOWN';
+                this.lastFrameTime = performance.now();
+            }
+
             showMainMenu() {
                 this.state = 'MENU';
+                this.resumeTimer = 0;
+                this.resumeTotal = 0;
                 this.sound.setBoostActive(false);
                 this.sound.setMuffled(false);
                 this.ui.hudHeader.classList.add('opacity-0');
@@ -2452,23 +2502,25 @@
             }
 
             togglePause() {
-                if (this.state === 'PLAYING') {
+                if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') {
                     this.state = 'PAUSED';
+                    this.resumeTimer = 0;
                     this.isBoosting = false;
                     this.sound.setBoostActive(false);
                     this.sound.setMuffled(true);
                     this.ui.menuPause.classList.remove('hidden');
                 } else if (this.state === 'PAUSED') {
-                    this.state = 'PLAYING';
-                    this.sound.setMuffled(false);
                     this.ui.menuPause.classList.add('hidden');
-                    this.lastFrameTime = performance.now();
+                    this.inputQueue = [];
+                    this.startResumeCountdown(1.8, 1.5, 'RESUMING LINK', '#00f3ff');
                 }
             }
 
             openPerkDraft() {
                 this.state = 'PERK_DRAFT';
+                this.resumeTimer = 0;
                 this.isBoosting = false;
+                this.inputQueue = [];
                 this.sound.setBoostActive(false);
                 this.sound.setMuffled(true);
                 this.sound.playPowerUp();
@@ -2502,18 +2554,20 @@
             }
 
             selectPerk(perk) {
+                if (this.state !== 'PERK_DRAFT') return;
                 this.activePerks.add(perk.id);
                 if (perk.id === 'emp_deflector') this.shieldCharges++;
                 this.unlockAchievement('overclocked');
                 this.sound.playPowerUp();
-                this.sound.setMuffled(false);
                 this.ui.menuPerks.classList.add('hidden');
-                this.state = 'PLAYING';
-                this.lastFrameTime = performance.now();
+                this.inputQueue = [];
 
                 const headPx = this.gridToPixel(this.snake[0].x, this.snake[0].y);
                 this.fx.spawnShockwave(headPx.x, headPx.y, perk.color, 210, 4.5);
                 this.fx.spawnPopup(headPx.x, headPx.y - 20, `${perk.icon} ${perk.name.toUpperCase()}`, perk.color, 1.3);
+
+                // Safe hand-reset countdown + post-resume Phase Ghost grace so nearby walls never cause instant deaths
+                this.startResumeCountdown(2.4, 2.5, `${perk.name.toUpperCase()} EQUIPPED`, perk.color);
             }
 
             startGame() {
@@ -2522,6 +2576,8 @@
                 this.handleResize();
 
                 this.state = 'PLAYING';
+                this.resumeTimer = 0;
+                this.resumeTotal = 0;
                 this.gameMode = this.storage.data.selectedMode || 'OVERDRIVE';
                 this.blitzTimer = 120.0;
                 this.score = 0;
@@ -2974,6 +3030,29 @@
                     const skinPanel = this.ui.tabPanelSkins || (this.ui.tabPanelSkins = document.getElementById('tab-panel-skins')); if (this._previewAccum >= 0.033 && (!skinPanel || !skinPanel.classList.contains('hidden'))) {
                         this._previewAccum = 0;
                         this.drawSkinPreview();
+                    }
+                    return;
+                }
+
+                if (this.state === 'COUNTDOWN') {
+                    this.resumeTimer = Math.max(0, this.resumeTimer - rawDt);
+                    const total = Math.max(0.01, this.resumeTotal);
+                    const beat = Math.ceil((this.resumeTimer / total) * 3);
+                    if (beat >= 1 && beat < this.resumeLastBeat) {
+                        this.resumeLastBeat = beat;
+                        this.sound.playCountdownTick(false);
+                    }
+                    if (this.resumeTimer <= 0) {
+                        this.state = 'PLAYING';
+                        this.sound.setMuffled(false);
+                        this.sound.playCountdownTick(true);
+                        if (this.resumeGrace > 0) {
+                            this.powerTimers.ghost = Math.max(this.powerTimers.ghost, this.resumeGrace);
+                            const headPx = this.gridToPixel(this.snake[0].x, this.snake[0].y);
+                            this.fx.spawnShockwave(headPx.x, headPx.y, '#00f3ff', 175, 4);
+                            this.fx.spawnPopup(headPx.x, headPx.y - 22, `GO! · ${this.resumeGrace.toFixed(1)}s PHASE SAFE`, '#00f3ff', 1.15);
+                        }
+                        this.lastFrameTime = performance.now();
                     }
                     return;
                 }
@@ -3766,9 +3845,14 @@
                 this.drawFoods(ctx, prof);
 
                 // 8. Rival AI Viper & Player Sculpted Viper + Diegetic Head HUD
-                if (this.state === 'PLAYING' || this.state === 'PAUSED' || this.state === 'PERK_DRAFT') {
+                if (this.state === 'PLAYING' || this.state === 'PAUSED' || this.state === 'PERK_DRAFT' || this.state === 'COUNTDOWN') {
                     if (this.rival) this.drawRivalSnake(ctx, prof);
                     this.drawSnake(ctx, prof);
+                }
+
+                // 8b. Resume Countdown & Pre-Aim Direction Guide
+                if (this.state === 'COUNTDOWN' && this.snake.length > 0) {
+                    this.drawResumeCountdown(ctx, boardW, boardH);
                 }
 
                 // 9. Pooled Particles, Bolts, Shockwaves & Popups
@@ -3788,6 +3872,132 @@
                     ctx.fillRect(0, 0, w, h);
                 }
 
+                ctx.restore();
+            }
+
+            drawResumeCountdown(ctx, boardW, boardH) {
+                const head = this.snake[0];
+                const aimDir = this.inputQueue.length > 0 ? this.inputQueue[0] : this.dir;
+                const headPx = this.gridToPixel(head.x, head.y);
+
+                // Measure distance to wall along aimDir so player sees imminent collision immediately
+                let wallDist = 0;
+                for (let step = 1; step <= 4; step++) {
+                    const tx = head.x + aimDir.x * step;
+                    const ty = head.y + aimDir.y * step;
+                    if (tx < 0 || tx >= this.cols || ty < 0 || ty >= this.rows) break;
+                    wallDist = step;
+                }
+                const wallClose = this.gameMode !== 'ZEN' && wallDist <= 2;
+                const guideColor = wallClose ? '#fbbf24' : '#00f3ff';
+
+                // Dashed directional guide arrow ahead of the snake head
+                const arrowLen = Math.max(1.5, Math.min(3.2, wallDist + 0.45)) * this.cellSize;
+                const tipX = headPx.x + aimDir.x * arrowLen;
+                const tipY = headPx.y + aimDir.y * arrowLen;
+                const ang = Math.atan2(aimDir.y, aimDir.x);
+
+                ctx.save();
+                ctx.setLineDash([6, 5]);
+                ctx.strokeStyle = guideColor;
+                ctx.lineWidth = 3;
+                ctx.globalAlpha = 0.72 + Math.sin(this.pulseTime * 10) * 0.25;
+                ctx.beginPath();
+                ctx.moveTo(headPx.x + aimDir.x * this.cellSize * 0.5, headPx.y + aimDir.y * this.cellSize * 0.5);
+                ctx.lineTo(tipX, tipY);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                ctx.fillStyle = guideColor;
+                ctx.beginPath();
+                ctx.moveTo(tipX, tipY);
+                ctx.lineTo(tipX - Math.cos(ang - 0.55) * 12, tipY - Math.sin(ang - 0.55) * 12);
+                ctx.lineTo(tipX - Math.cos(ang + 0.55) * 12, tipY - Math.sin(ang + 0.55) * 12);
+                ctx.closePath();
+                ctx.fill();
+
+                if (wallClose) {
+                    const labelText = 'WALL AHEAD · PHASE SAFE';
+                    const nearBottom = head.y >= this.rows - 3;
+                    const labelY = nearBottom ? headPx.y - this.cellSize * 1.25 : headPx.y + this.cellSize * 1.15;
+                    const labelX = Math.max(this.offsetX + 98, Math.min(this.offsetX + boardW - 98, headPx.x));
+                    ctx.font = "700 10.5px 'JetBrains Mono', monospace";
+                    const tw = ctx.measureText(labelText).width;
+                    ctx.globalAlpha = 0.92;
+                    ctx.fillStyle = 'rgba(2, 6, 23, 0.84)';
+                    ctx.fillRect(labelX - tw / 2 - 7, labelY - 9, tw + 14, 18);
+                    ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(labelX - tw / 2 - 7, labelY - 9, tw + 14, 18);
+                    ctx.globalAlpha = 1;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = '#fbbf24';
+                    ctx.fillText(labelText, labelX, labelY + 0.5);
+                }
+
+                // Centered translucent countdown ring (keeps full board & walls clearly visible)
+                const cx = this.offsetX + boardW / 2;
+                const cy = this.offsetY + boardH / 2;
+                const total = Math.max(0.01, this.resumeTotal);
+                const frac = Math.max(0, Math.min(1, this.resumeTimer / total));
+                const digit = Math.max(1, Math.ceil(frac * 3));
+                const stepFrac = (frac * 3) - Math.floor(frac * 3);
+                const popScale = 1 + Math.max(0, stepFrac - 0.72) * 0.45;
+                const r = Math.min(54, Math.max(40, Math.min(boardW, boardH) * 0.1));
+
+                ctx.globalAlpha = 1;
+                ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+                ctx.beginPath();
+                ctx.arc(cx, cy, r + 10, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+                ctx.lineWidth = 5;
+                ctx.beginPath();
+                ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                ctx.stroke();
+
+                ctx.strokeStyle = this.resumeColor || '#00f3ff';
+                ctx.lineWidth = 5;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+                ctx.stroke();
+
+                ctx.save();
+                ctx.translate(cx, cy);
+                ctx.scale(popScale, popScale);
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.font = `900 ${Math.round(r * 0.95)}px 'Orbitron', sans-serif`;
+                ctx.fillStyle = '#ffffff';
+                ctx.fillText(String(digit), 0, 2);
+                ctx.restore();
+
+                const titleText = this.resumeTitle || 'RESUMING';
+                const hintText = `WASD / ARROWS TO PRE-AIM · ${this.resumeGrace.toFixed(1)}s PHASE SAFE`;
+                ctx.font = "700 12px 'Orbitron', sans-serif";
+                const titleW = ctx.measureText(titleText).width;
+                ctx.font = "500 11px 'JetBrains Mono', monospace";
+                const hintW = ctx.measureText(hintText).width;
+                const pillW = Math.max(titleW, hintW) + 28;
+                const pillY = cy + r + 14;
+                ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+                ctx.fillRect(cx - pillW / 2, pillY, pillW, 44);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(cx - pillW / 2, pillY, pillW, 44);
+
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+                ctx.font = "700 12px 'Orbitron', sans-serif";
+                ctx.fillStyle = this.resumeColor || '#00f3ff';
+                ctx.fillText(titleText, cx, pillY + 7);
+
+                ctx.font = "500 11px 'JetBrains Mono', monospace";
+                ctx.fillStyle = 'rgba(226, 232, 240, 0.94)';
+                ctx.fillText(hintText, cx, pillY + 25);
                 ctx.restore();
             }
 
